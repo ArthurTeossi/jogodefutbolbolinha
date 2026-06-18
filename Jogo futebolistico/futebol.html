@@ -1,0 +1,951 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Super QTE Soccer 1v1 - Roguelike Edition</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+        }
+        body {
+            background: #121214;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            color: #fff;
+            overflow: hidden;
+        }
+        h1 {
+            margin-bottom: 10px;
+            font-size: 28px;
+            text-transform: uppercase;
+            text-shadow: 2px 2px #000;
+            color: #ffcc00;
+            letter-spacing: 2px;
+        }
+        #gameContainer {
+            position: relative;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.7);
+            border-radius: 12px;
+            overflow: hidden;
+            border: 4px solid #29292e;
+        }
+        canvas {
+            display: block;
+            background: #000;
+        }
+        .controls-guide {
+            margin-top: 15px;
+            display: flex;
+            gap: 40px;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 12px 24px;
+            border-radius: 8px;
+            font-size: 13px;
+            border: 1px solid #29292e;
+        }
+        .player-guide {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+        .p1-color { color: #ff4757; font-weight: bold; }
+        .p2-color { color: #2ed573; font-weight: bold; }
+        .skill-key { background: #333; padding: 1px 5px; border-radius: 4px; color: #fff; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <h1>Super QTE Soccer</h1>
+    
+    <div id="gameContainer">
+        <canvas id="gameCanvas" width="1000" height="500"></canvas>
+    </div>
+
+    <div class="controls-guide">
+        <div class="player-guide">
+            <span class="p1-color">Jogador 1 (Time Vermelho):</span>
+            <span>Andar: <b>A / D</b> | Pular: <b>W</b> | Chutar: <b>R</b></span>
+            <span>Ativar Habilidade: <span class="skill-key">Q</span></span>
+            <span>Menu: <b>A/D</b> muda, <b>W</b> confirma</span>
+        </div>
+        <div class="player-guide">
+            <span class="p2-color">Jogador 2 (Time Verde):</span>
+            <span>Andar: <b>← / →</b> | Pular: <b>↑</b> | Chutar: <b>M</b></span>
+            <span>Ativar Habilidade: <span class="skill-key">N</span></span>
+            <span>Menu: <b>←/→</b> muda, <b>↑</b> confirma</span>
+        </div>
+    </div>
+
+<script>
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+// Estados do Jogo
+const STATE_SKILL_SELECT = "SKILL_SELECT";
+const STATE_PLAYING = "PLAYING";
+const STATE_QTE = "QTE";
+const STATE_GOAL = "GOAL";
+const STATE_GAMEOVER = "GAMEOVER";
+let gameState = STATE_SKILL_SELECT;
+
+// Placar e Configurações
+let score = { p1: 0, p2: 0 };
+const WIN_SCORE = 5;
+const GRAVITY = 0.4;
+
+// Configuração de Áudio
+const bgMusic = new Audio('assets/musicadojogofut.mp3');
+bgMusic.loop = true;
+let musicStarted = false;
+
+function startMusic() {
+    if (!musicStarted) {
+        bgMusic.play().catch(err => console.log("Áudio aguardando interação..."));
+        musicStarted = true;
+    }
+}
+
+// Banco de Dados de Habilidades Roguelike
+const ALL_SKILLS = [
+    { id: 'electro', name: 'Campo Eletromagnético', desc: 'Escudo azul protetor no seu gol por 2s.', cd: 10, duration: 120, color: '#00d2d3' },
+    { id: 'double', name: 'Chute Duplo', desc: 'Chuta de novo após 2s com a mesma força.', cd: 8, duration: 0, color: '#ff9f43' },
+    { id: 'speed', name: 'Raciocínio Veloz', desc: 'Desacelera o world 0.2x por 4s + Rastro.', cd: 18, duration: 240, color: '#5f27cd' },
+    { id: 'pause', name: 'Pausa Automática', desc: 'Congela a bola estática no ar por 2s.', cd: 6, duration: 120, color: '#ffff66' },
+    { id: 'teleport', name: 'Teleporte Automático', desc: 'Teleporta instantaneamente até a bola.', cd: 5, duration: 0, color: '#ff4bef' },
+    { id: 'mischief', name: 'Travessuras de Gol', desc: 'Aumenta o tamanho do gol rival 3x por 4s.', cd: 13, duration: 240, color: '#ff6b6b' },
+    { id: 'blackhole', name: 'Buraco Negro', desc: 'Vórtice que puxa o rival na direção que você olha por 1.5s.', cd: 15, duration: 90, color: '#2f3542' },
+    { id: 'clone', name: 'Partenogênese', desc: 'Gera clones copiadores que multiplicam seu poder no QTE.', cd: 25, duration: 0, color: '#4cd137' }
+];
+
+// Dados do Menu de Seleção
+let menuData = {
+    p1Pool: [], p2Pool: [],
+    p1Sel: 1, p2Sel: 1,
+    p1Ready: false, p2Ready: false
+};
+
+function setupSkillMenus() {
+    let shuffled = [...ALL_SKILLS].sort(() => 0.5 - Math.random());
+    menuData.p1Pool = shuffled.slice(0, 3);
+    shuffled = [...ALL_SKILLS].sort(() => 0.5 - Math.random());
+    menuData.p2Pool = shuffled.slice(0, 3);
+}
+setupSkillMenus();
+
+// Configuração do QTE
+let qteData = { active: false, defendingPlayer: null, clicksRequired: 0, clicksCurrent: 0, timeLeft: 0, maxTime: 3.0, targetGoal: '', targetKey: '', buttonLabel: '' };
+
+// Gerenciador de Itens
+let items = [];
+let itemSpawnTimer = 5 * 60; 
+let postQteItemTimer = -1;    
+
+// Controle Global de Efeito de Tempo
+let activeTimeDilation = { active: false, owner: null };
+
+// Teclado
+const keys = {};
+const previousKeys = {};
+
+window.addEventListener("keydown", (e) => {
+    let k = e.key.toLowerCase();
+    keys[k] = true;
+    keys[e.key] = true; 
+    
+    startMusic();
+
+    if (gameState === STATE_SKILL_SELECT) {
+        if (!menuData.p1Ready) {
+            if (k === 'a') menuData.p1Sel = (menuData.p1Sel - 1 + 3) % 3;
+            if (k === 'd') menuData.p1Sel = (menuData.p1Sel + 1) % 3;
+            if (k === 'w') { p1.skill = menuData.p1Pool[menuData.p1Sel]; menuData.p1Ready = true; }
+        }
+        if (!menuData.p2Ready) {
+            if (e.key === 'ArrowLeft') menuData.p2Sel = (menuData.p2Sel - 1 + 3) % 3;
+            if (e.key === 'ArrowRight') menuData.p2Sel = (menuData.p2Sel + 1) % 3;
+            if (e.key === 'ArrowUp') { p2.skill = menuData.p2Pool[menuData.p2Sel]; menuData.p2Ready = true; }
+        }
+        if (menuData.p1Ready && menuData.p2Ready) {
+            gameState = STATE_PLAYING;
+        }
+    } else if (gameState === STATE_PLAYING) {
+        if (k === 'q') p1.activateSkill();
+        if (k === 'n') p2.activateSkill();
+    }
+});
+
+window.addEventListener("keyup", (e) => {
+    keys[e.key.toLowerCase()] = false;
+    keys[e.key] = false;
+});
+
+// Classe Jogador
+class Player {
+    constructor(x, y, color, team, controls) {
+        this.startX = x; this.startY = y;
+        this.x = x; this.y = y;
+        this.vx = 0; this.vy = 0;
+        this.radius = 25; this.color = color; this.team = team; this.controls = controls;
+        this.speed = 5; this.jumpForce = 12; this.isGrounded = false;
+        this.isCharging = false; this.kickCharge = 0; this.maxCharge = 120;
+        this.slipTimer = 0; this.bootTimer = 0; this.drinkTimer = 0;
+        this.facing = team === 1 ? 1 : -1;
+        
+        // Habilidades
+        this.skill = null;
+        this.cooldownTimer = 0;
+        this.activeTimer = 0;
+        this.framesSinceLastKick = 999; 
+        this.lastKickForce = 0;
+        this.afterimages = [];
+        
+        this.cloneCount = 1;
+        this.clones = [];
+    }
+
+    reset() {
+        this.x = this.startX; this.y = this.startY;
+        this.vx = 0; this.vy = 0;
+        this.isCharging = false; this.kickCharge = 0;
+        this.slipTimer = 0; this.bootTimer = 0; this.drinkTimer = 0;
+        this.cooldownTimer = 0; this.activeTimer = 0;
+        this.framesSinceLastKick = 999;
+        this.afterimages = [];
+        
+        this.clones = [];
+        for (let i = 0; i < this.cloneCount - 1; i++) {
+            let offset = (i + 1) * (this.team === 1 ? -45 : 45);
+            this.clones.push({ 
+                x: this.startX + offset, y: this.startY, vx: 0, vy: 0, facing: this.facing, 
+                radius: 25, isGrounded: false, isCharging: false, kickCharge: 0,
+                slipTimer: 0, bootTimer: 0, drinkTimer: 0
+            });
+        }
+    }
+
+    activateSkill() {
+        if (!this.skill || this.cooldownTimer > 0 || gameState !== STATE_PLAYING) return;
+
+        let triggered = false;
+
+        switch (this.skill.id) {
+            case 'electro':
+            case 'mischief':
+            case 'blackhole':
+                this.activeTimer = this.skill.duration;
+                triggered = true;
+                break;
+                
+            case 'pause':
+                ball.pausedTimer = 120; 
+                this.activeTimer = this.skill.duration;
+                triggered = true;
+                break;
+
+            case 'teleport':
+                this.x = ball.x;
+                this.y = Math.min(ball.y, 425);
+                this.vx = 0; this.vy = 0;
+                triggered = true;
+                break;
+
+            case 'double':
+                if (this.framesSinceLastKick >= 120) { 
+                    let targetGoalX = (this.team === 1) ? goals.right.x : goals.left.x + goals.left.w;
+                    let dx = targetGoalX - ball.x;
+                    let dy = 375 - ball.y;
+                    let dist = Math.sqrt(dx*dx + dy*dy);
+                    let force = 8 + (this.lastKickForce / this.maxCharge) * 12;
+                    
+                    ball.vx = (dx / dist) * force;
+                    ball.vy = (dy / dist) * force - 3;
+                    triggered = true;
+                }
+                break;
+
+            case 'speed':
+                activeTimeDilation.active = true;
+                activeTimeDilation.owner = this;
+                this.activeTimer = this.skill.duration;
+                triggered = true;
+                break;
+
+            case 'clone':
+                this.cloneCount = Math.min(8, this.cloneCount * 2);
+                this.clones = [];
+                for (let i = 0; i < this.cloneCount - 1; i++) {
+                    let offset = (i + 1) * (this.team === 1 ? -45 : 45);
+                    this.clones.push({ 
+                        x: this.x + offset, y: this.y, vx: 0, vy: 0, facing: this.facing, 
+                        radius: 25, isGrounded: false, isCharging: false, kickCharge: 0,
+                        slipTimer: 0, bootTimer: 0, drinkTimer: 0
+                    });
+                }
+                triggered = true;
+                break;
+        }
+
+        if (triggered) {
+            this.cooldownTimer = this.skill.cd * 60;
+        }
+    }
+
+    update() {
+        this.framesSinceLastKick++;
+        if (this.cooldownTimer > 0) this.cooldownTimer--;
+        if (this.activeTimer > 0) {
+            this.activeTimer--;
+            if (this.activeTimer <= 0 && this.skill.id === 'speed') {
+                activeTimeDilation.active = false;
+                activeTimeDilation.owner = null;
+            }
+        }
+
+        // Skill Blackhole afeta o oponente principal E seus clones
+        if (this.activeTimer > 0 && this.skill.id === 'blackhole') {
+            let opponent = (this.team === 1) ? p2 : p1;
+            opponent.vx += this.facing * 1.6;
+            opponent.clones.forEach(c => c.vx += this.facing * 1.6);
+        }
+
+        if (activeTimeDilation.active && activeTimeDilation.owner === this) {
+            if (Math.random() > 0.4) {
+                this.afterimages.push({ x: this.x, y: this.y, alpha: 0.6 });
+            }
+        }
+        for (let i = this.afterimages.length - 1; i >= 0; i--) {
+            this.afterimages[i].alpha -= 0.04;
+            if (this.afterimages[i].alpha <= 0) this.afterimages.splice(i, 1);
+        }
+
+        if (this.slipTimer > 0) this.slipTimer--;
+        if (this.bootTimer > 0) this.bootTimer--;
+        if (this.drinkTimer > 0) this.drinkTimer--;
+
+        let localTimeScale = 1.0;
+        if (activeTimeDilation.active && activeTimeDilation.owner !== this) {
+            localTimeScale = 0.2;
+        }
+
+        // --- ENTRADAS DO JOGADOR PRINCIPAL ---
+        if (this.slipTimer <= 0) {
+            let chargeSpeed = 1.5 * (this.bootTimer > 0 ? 3.0 : 1.0);
+            if (keys[this.controls.kick]) {
+                this.isCharging = true;
+                this.kickCharge = Math.min(this.kickCharge + chargeSpeed * localTimeScale, this.maxCharge);
+            } else {
+                if (this.isCharging) this.kick();
+            }
+
+            let currentSpeed = this.speed * (this.drinkTimer > 0 ? 2.0 : 1.0);
+            if (this.isCharging && this.drinkTimer <= 0) {
+                currentSpeed *= (0.9 - (this.kickCharge / this.maxCharge) * 0.5);
+            }
+
+            if (keys[this.controls.left]) {
+                this.vx = -currentSpeed; this.facing = -1;
+            } else if (keys[this.controls.right]) {
+                this.vx = currentSpeed; this.facing = 1;
+            } else {
+                this.vx *= 0.8;
+            }
+
+            if (keys[this.controls.jump] && this.isGrounded) {
+                this.vy = -this.jumpForce;
+                this.isGrounded = false;
+            }
+        } else {
+            this.vx *= 0.95;
+        }
+
+        this.vy += GRAVITY * localTimeScale;
+        this.x += this.vx * localTimeScale;
+        this.y += this.vy * localTimeScale;
+
+        if (this.y >= 450 - this.radius) { this.y = 450 - this.radius; this.vy = 0; this.isGrounded = true; }
+        if (this.x < this.radius) this.x = this.radius;
+        if (canvas && this.x > canvas.width - this.radius) this.x = canvas.width - this.radius;
+
+        // --- ATUALIZAÇÃO DOS CLONES ESPELHADOS (MAIS LENTOS) ---
+        this.clones.forEach(clone => {
+            if (clone.slipTimer > 0) clone.slipTimer--;
+            if (clone.bootTimer > 0) clone.bootTimer--;
+            if (clone.drinkTimer > 0) clone.drinkTimer--;
+
+            if (clone.slipTimer <= 0) {
+                // Carregamento de chute 50% mais lento
+                let cloneChargeSpeed = (1.5 * 0.5) * (clone.bootTimer > 0 ? 3.0 : 1.0);
+                
+                if (keys[this.controls.kick]) {
+                    clone.isCharging = true;
+                    clone.kickCharge = Math.min(clone.kickCharge + cloneChargeSpeed * localTimeScale, this.maxCharge);
+                } else {
+                    if (clone.isCharging) this.cloneKick(clone);
+                }
+
+                // Velocidade de movimento 60% da do jogador principal
+                let cloneSpeed = (this.speed * 0.6) * (clone.drinkTimer > 0 ? 2.0 : 1.0);
+                if (clone.isCharging && clone.drinkTimer <= 0) {
+                    cloneSpeed *= (0.9 - (clone.kickCharge / this.maxCharge) * 0.5);
+                }
+
+                clone.facing = this.facing;
+                if (keys[this.controls.left]) {
+                    clone.vx = -cloneSpeed;
+                } else if (keys[this.controls.right]) {
+                    clone.vx = cloneSpeed;
+                } else {
+                    clone.vx *= 0.8;
+                }
+
+                if (keys[this.controls.jump] && clone.isGrounded) {
+                    clone.vy = -this.jumpForce;
+                    clone.isGrounded = false;
+                }
+            } else {
+                clone.vx *= 0.95;
+            }
+
+            clone.vy += GRAVITY * localTimeScale;
+            clone.x += clone.vx * localTimeScale;
+            clone.y += clone.vy * localTimeScale;
+
+            if (clone.y >= 450 - clone.radius) { clone.y = 450 - clone.radius; clone.vy = 0; clone.isGrounded = true; }
+            if (clone.x < clone.radius) clone.x = clone.radius;
+            if (canvas && clone.x > canvas.width - clone.radius) clone.x = canvas.width - clone.radius;
+        });
+    }
+
+    kick() {
+        let dx = ball.x - this.x;
+        let dy = ball.y - this.y;
+        let distance = Math.sqrt(dx*dx + dy*dy);
+
+        if (distance < this.radius + ball.radius + 20) {
+            let basePower = 8;
+            let chargeModifier = (this.kickCharge / this.maxCharge) * 12;
+            let itemPowerMultiplier = this.bootTimer > 0 ? 1.3 : 1.0;
+            let totalPower = (basePower + chargeModifier) * itemPowerMultiplier;
+
+            ball.vx = this.facing * totalPower;
+            ball.vy = -5 - (this.kickCharge / this.maxCharge) * 5; 
+            ball.lastKickCharge = this.kickCharge; 
+            ball.kickX = this.x; 
+
+            this.framesSinceLastKick = 0;
+            this.lastKickForce = this.kickCharge;
+        }
+        this.isCharging = false;
+        this.kickCharge = 0;
+    }
+
+    cloneKick(clone) {
+        let dx = ball.x - clone.x;
+        let dy = ball.y - clone.y;
+        let distance = Math.sqrt(dx*dx + dy*dy);
+
+        if (distance < clone.radius + ball.radius + 20) {
+            let basePower = 8;
+            let chargeModifier = (clone.kickCharge / this.maxCharge) * 12;
+            let itemPowerMultiplier = clone.bootTimer > 0 ? 1.3 : 1.0;
+            let totalPower = (basePower + chargeModifier) * itemPowerMultiplier;
+
+            ball.vx = clone.facing * totalPower;
+            ball.vy = -5 - (clone.kickCharge / this.maxCharge) * 5; 
+            ball.lastKickCharge = clone.kickCharge; 
+            ball.kickX = clone.x; 
+
+            this.framesSinceLastKick = 0;
+            this.lastKickForce = clone.kickCharge;
+        }
+        clone.isCharging = false;
+        clone.kickCharge = 0;
+    }
+
+    draw() {
+        this.afterimages.forEach(img => {
+            ctx.save(); ctx.globalAlpha = img.alpha; ctx.fillStyle = this.color;
+            ctx.beginPath(); ctx.arc(img.x, img.y, this.radius, 0, Math.PI * 2); ctx.fill();
+            ctx.restore();
+        });
+
+        // Desenhar os Clones
+        this.clones.forEach(clone => {
+            ctx.save();
+            ctx.globalAlpha = 0.6; 
+            
+            if (clone.drinkTimer > 0) {
+                ctx.shadowBlur = 15; ctx.shadowColor = "#ffeb3b";
+                ctx.strokeStyle = "#ffeb3b"; ctx.lineWidth = 3;
+                ctx.beginPath(); ctx.arc(clone.x, clone.y, clone.radius + 4, 0, Math.PI * 2); ctx.stroke();
+            }
+
+            ctx.fillStyle = this.color;
+            ctx.beginPath(); ctx.arc(clone.x, clone.y, clone.radius, 0, Math.PI * 2); ctx.fill();
+            ctx.lineWidth = 3; ctx.strokeStyle = "#444"; ctx.stroke();
+
+            // Olhos
+            ctx.fillStyle = "#fff";
+            ctx.beginPath(); ctx.arc(clone.x + (clone.facing * 10), clone.y - 5, 6, 0, Math.PI*2); ctx.fill();
+            ctx.fillStyle = "#000";
+            ctx.beginPath(); ctx.arc(clone.x + (clone.facing * 12), clone.y - 5, 3, 0, Math.PI*2); ctx.fill();
+
+            if (clone.slipTimer > 0) {
+                ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.font = "bold 11px Arial"; ctx.fillText("T_T", clone.x - 10, clone.y - 35);
+            }
+            if (clone.bootTimer > 0) {
+                ctx.fillStyle = "#ffd700";
+                ctx.beginPath(); ctx.arc(clone.x - 8, clone.y + 22, 5, 0, Math.PI*2); ctx.arc(clone.x + 8, clone.y + 22, 5, 0, Math.PI*2); ctx.fill();
+            }
+
+            // Barra de carregar chute do clone
+            if (clone.isCharging) {
+                let barW = 50, barH = 8, barX = clone.x - barW / 2, barY = clone.y - clone.radius - 15;
+                ctx.fillStyle = "#555"; ctx.fillRect(barX, barY, barW, barH);
+                ctx.fillStyle = `rgb(${Math.floor((clone.kickCharge/this.maxCharge)*255)}, ${Math.floor(255 - (clone.kickCharge/this.maxCharge)*255)}, 0)`;
+                ctx.fillRect(barX, barY, (clone.kickCharge / this.maxCharge) * barW, barH);
+            }
+            ctx.restore();
+        });
+
+        // Desenhar Jogador Principal
+        ctx.save();
+        if (this.drinkTimer > 0) {
+            ctx.shadowBlur = 20; ctx.shadowColor = "#ffeb3b";
+            ctx.strokeStyle = "#ffeb3b"; ctx.lineWidth = 4;
+            ctx.beginPath(); ctx.arc(this.x, this.y, this.radius + 5, 0, Math.PI * 2); ctx.stroke();
+        }
+
+        ctx.fillStyle = this.color;
+        ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2); ctx.fill();
+        ctx.lineWidth = 3; ctx.strokeStyle = "#333"; ctx.stroke();
+
+        ctx.fillStyle = "#fff";
+        ctx.beginPath(); ctx.arc(this.x + (this.facing * 10), this.y - 5, 6, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle = "#000";
+        ctx.beginPath(); ctx.arc(this.x + (this.facing * 12), this.y - 5, 3, 0, Math.PI*2); ctx.fill();
+
+        if (this.slipTimer > 0) {
+            ctx.fillStyle = "rgba(0,0,0,0.5)"; ctx.font = "bold 12px Arial"; ctx.fillText("T_T", this.x - 10, this.y - 35);
+        }
+        if (this.bootTimer > 0) {
+            ctx.fillStyle = "#ffd700";
+            ctx.beginPath(); ctx.arc(this.x - 10, this.y + 22, 6, 0, Math.PI*2); ctx.arc(this.x + 10, this.y + 22, 6, 0, Math.PI*2); ctx.fill();
+        }
+        if (this.isCharging) {
+            let barW = 50, barH = 8, barX = this.x - barW / 2, barY = this.y - this.radius - 15;
+            ctx.fillStyle = "#555"; ctx.fillRect(barX, barY, barW, barH);
+            ctx.fillStyle = `rgb(${Math.floor((this.kickCharge/this.maxCharge)*255)}, ${Math.floor(255 - (this.kickCharge/this.maxCharge)*255)}, 0)`;
+            ctx.fillRect(barX, barY, (this.kickCharge / this.maxCharge) * barW, barH);
+        }
+
+        if (this.cooldownTimer > 0) {
+            ctx.fillStyle = "rgba(0,0,0,0.6)";
+            ctx.fillRect(this.x - 20, this.y - this.radius - 28, 40, 5);
+            ctx.fillStyle = "#ff4bef";
+            ctx.fillRect(this.x - 20, this.y - this.radius - 28, (this.cooldownTimer / (this.skill.cd * 60)) * 40, 5);
+        }
+        ctx.restore();
+    }
+}
+
+// Classe Bola
+const ball = {
+    x: 500, y: 200, vx: 0, vy: 0, radius: 15, lastKickCharge: 0, kickX: 500, pausedTimer: 0,
+    reset: function() { this.x = 500; this.y = 200; this.vx = 0; this.vy = 0; this.lastKickCharge = 0; this.kickX = 500; this.pausedTimer = 0; },
+    update: function() {
+        if (this.pausedTimer > 0) {
+            this.pausedTimer--; this.vx = 0; this.vy = 0; return;
+        }
+
+        let localTimeScale = activeTimeDilation.active ? 0.2 : 1.0;
+        this.vy += GRAVITY * 0.8 * localTimeScale; 
+        this.x += this.vx * localTimeScale;
+        this.y += this.vy * localTimeScale;
+        this.vx *= 0.99; this.vy *= 0.99;
+
+        if (this.y < 300) { 
+            if (this.x < this.radius) { this.x = this.radius; this.vx *= -0.7; }
+            if (this.x > canvas.width - this.radius) { this.x = canvas.width - this.radius; this.vx *= -0.7; }
+        }
+        if (this.y >= 450 - this.radius) {
+            this.y = 450 - this.radius; this.vy *= -0.75; this.vx *= 0.96;  
+        }
+        if (this.y < this.radius) { this.y = this.radius; this.vy *= -0.7; }
+
+        if (p1.activeTimer > 0 && p1.skill.id === 'electro') {
+            if (this.x < goals.left.x + goals.left.w + this.radius + 10 && this.y >= goals.left.y) {
+                this.x = goals.left.x + goals.left.w + this.radius + 12; this.vx = Math.abs(this.vx) * 1.2 + 2;
+            }
+        }
+        if (p2.activeTimer > 0 && p2.skill.id === 'electro') {
+            if (this.x > goals.right.x - this.radius - 10 && this.y >= goals.right.y) {
+                this.x = goals.right.x - this.radius - 12; this.vx = -Math.abs(this.vx) * 1.2 - 2;
+            }
+        }
+    },
+    draw: function() {
+        ctx.save();
+        if (this.pausedTimer > 0) {
+            ctx.shadowBlur = 15; ctx.shadowColor = "#ffff66";
+            ctx.strokeStyle = "#ffff66"; ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.arc(this.x, this.y, this.radius + 4, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2); ctx.fill();
+        ctx.lineWidth = 2; ctx.strokeStyle = "#333"; ctx.stroke();
+        ctx.restore();
+    }
+};
+
+const p1 = new Player(250, 400, "#ff4757", 1, { left: 'a', right: 'd', jump: 'w', kick: 'r' });
+const p2 = new Player(750, 400, "#2ed573", 2, { left: 'ArrowLeft', right: 'ArrowRight', jump: 'ArrowUp', kick: 'm' });
+
+const goals = {
+    left: { x: 0, y: 300, w: 50, h: 150 },
+    right: { x: 950, y: 300, w: 50, h: 150 }
+};
+
+function updateGoalSizes() {
+    if (p1.activeTimer > 0 && p1.skill.id === 'mischief') { goals.right.y = 100; goals.right.h = 350; } else { goals.right.y = 300; goals.right.h = 150; }
+    if (p2.activeTimer > 0 && p2.skill.id === 'mischief') { goals.left.y = 100; goals.left.h = 350; } else { goals.left.y = 300; goals.left.h = 150; }
+}
+
+function spawnItem() {
+    const types = ['banana', 'tnt', 'boot', 'drink'];
+    items.push({ x: 100 + Math.random() * 800, y: -20, vy: 2, type: types[Math.floor(Math.random() * types.length)], radius: 18, pulse: 0 });
+}
+
+function updateItems() {
+    let localTimeScale = activeTimeDilation.active ? 0.2 : 1.0;
+    itemSpawnTimer -= localTimeScale;
+    if (itemSpawnTimer <= 0) { spawnItem(); itemSpawnTimer = 25 * 60; }
+    if (postQteItemTimer > 0) { postQteItemTimer -= localTimeScale; if (postQteItemTimer <= 0) spawnItem(); }
+
+    for (let i = items.length - 1; i >= 0; i--) {
+        let item = items[i]; item.pulse += 0.1; item.y += item.vy * localTimeScale;
+        if (item.y >= 450 - item.radius) item.y = 450 - item.radius;
+        
+        // Coleta individual: Jogador Principal 1
+        if (checkCircleCollision(item, p1)) { applyItemEffect(p1, item.type); items.splice(i, 1); continue; }
+        // Coleta individual: Clones do Jogador 1
+        let p1CloneCollected = false;
+        for(let c of p1.clones) {
+            if (checkCircleCollision(item, c)) { applyItemEffect(c, item.type); items.splice(i, 1); p1CloneCollected = true; break; }
+        }
+        if (p1CloneCollected) continue;
+
+        // Coleta individual: Jogador Principal 2
+        if (checkCircleCollision(item, p2)) { applyItemEffect(p2, item.type); items.splice(i, 1); continue; }
+        // Coleta individual: Clones do Jogador 2
+        let p2CloneCollected = false;
+        for(let c of p2.clones) {
+            if (checkCircleCollision(item, c)) { applyItemEffect(c, item.type); items.splice(i, 1); p2CloneCollected = true; break; }
+        }
+        if (p2CloneCollected) continue;
+    }
+}
+
+function applyItemEffect(ent, type) {
+    if (type === 'banana') ent.slipTimer = 120;
+    else if (type === 'drink') ent.drinkTimer = 600;
+    else if (type === 'boot') ent.bootTimer = 600;
+    else if (type === 'tnt') explodeTNT(ent.x, ent.y);
+}
+
+function explodeTNT(ex, ey) {
+    let radius = 150;
+    
+    [p1, p2].forEach(p => {
+        let dx = p.x - ex, dy = p.y - ey;
+        let dist = Math.sqrt(dx*dx + dy*dy);
+        if (dist === 0) { dx = Math.random() - 0.5; dy = -1; dist = 1; } 
+        if (dist < radius) { 
+            let force = (radius - dist) / 10; 
+            p.vx += (dx / dist) * force * 1.8; p.vy -= force * 1.4; p.isGrounded = false; 
+        }
+        
+        p.clones.forEach(c => {
+            let cdx = c.x - ex, cdy = c.y - ey;
+            let cdist = Math.sqrt(cdx*cdx + cdy*cdy);
+            if (cdist === 0) { cdx = Math.random() - 0.5; cdy = -1; cdist = 1; }
+            if (cdist < radius) {
+                let cforce = (radius - cdist) / 10;
+                c.vx += (cdx / cdist) * cforce * 1.8; c.vy -= cforce * 1.4; c.isGrounded = false;
+            }
+        });
+    });
+
+    let dx = ball.x - ex, dy = ball.y - ey;
+    let dist = Math.sqrt(dx*dx + dy*dy);
+    if (dist === 0) { dx = Math.random() - 0.5; dy = -1; dist = 1; }
+    if (dist < radius) { 
+        let force = (radius - dist) / 8; 
+        ball.vx += (dx / dist) * force * 2.2; ball.vy -= force * 1.6; 
+    }
+}
+
+function resolveSolidCollision(ent1, ent2) {
+    if (checkCircleCollision(ent1, ent2)) {
+        let overlap = (ent1.radius + ent2.radius) - Math.sqrt((ent1.x - ent2.x)**2 + (ent1.y - ent2.y)**2);
+        if (overlap > 0) {
+            let dirX = ent1.x > ent2.x ? 1 : -1;
+            ent1.x += (dirX * overlap) / 2;
+            ent2.x -= (dirX * overlap) / 2;
+        }
+    }
+}
+
+function handleCollisions() {
+    // Bola com Jogadores e Clones
+    if (checkCircleCollision(p1, ball)) {
+        let dx = ball.x - p1.x, dy = ball.y - p1.y, dist = Math.sqrt(dx*dx + dy*dy);
+        ball.vx += (dx / dist) * 0.5; ball.vy += (dy / dist) * 0.5;
+    }
+    p1.clones.forEach(c => {
+        if (checkCircleCollision(c, ball)) {
+            let dx = ball.x - c.x, dy = ball.y - c.y, dist = Math.sqrt(dx*dx + dy*dy);
+            ball.vx += (dx / dist) * 0.5; ball.vy += (dy / dist) * 0.5;
+        }
+    });
+
+    if (checkCircleCollision(p2, ball)) {
+        let dx = ball.x - p2.x, dy = ball.y - p2.y, dist = Math.sqrt(dx*dx + dy*dy);
+        ball.vx += (dx / dist) * 0.5; ball.vy += (dy / dist) * 0.5;
+    }
+    p2.clones.forEach(c => {
+        if (checkCircleCollision(c, ball)) {
+            let dx = ball.x - c.x, dy = ball.y - c.y, dist = Math.sqrt(dx*dx + dy*dy);
+            ball.vx += (dx / dist) * 0.5; ball.vy += (dy / dist) * 0.5;
+        }
+    });
+
+    // --- SISTEMA DE COLISÕES FÍSICAS DO TIME 1 ---
+    // Jogador 1 com seus próprios clones
+    p1.clones.forEach(c => resolveSolidCollision(p1, c));
+    // Clones do Time 1 entre si mesmos
+    for (let i = 0; i < p1.clones.length; i++) {
+        for (let j = i + 1; j < p1.clones.length; j++) {
+            resolveSolidCollision(p1.clones[i], p1.clones[j]);
+        }
+    }
+
+    // --- SISTEMA DE COLISÕES FÍSICAS DO TIME 2 ---
+    // Jogador 2 com seus próprios clones
+    p2.clones.forEach(c => resolveSolidCollision(p2, c));
+    // Clones do Time 2 entre si mesmos
+    for (let i = 0; i < p2.clones.length; i++) {
+        for (let j = i + 1; j < p2.clones.length; j++) {
+            resolveSolidCollision(p2.clones[i], p2.clones[j]);
+        }
+    }
+
+    // Colisão Física: Jogador 1 contra Jogador 2 diretamente
+    resolveSolidCollision(p1, p2);
+}
+
+function checkGoals() {
+    if (ball.x - ball.radius <= goals.left.x + goals.left.w && ball.y >= goals.left.y) startQTEEvent(1);
+    else if (ball.x + ball.radius >= goals.right.x && ball.y >= goals.right.y) startQTEEvent(2);
+}
+
+function startQTEEvent(defendingTeam) {
+    gameState = STATE_QTE; qteData.active = true; qteData.defendingPlayer = defendingTeam; qteData.clicksCurrent = 0;
+    let goalX = (defendingTeam === 1) ? 50 : 950;
+    let travelDistance = Math.abs(goalX - ball.kickX);
+    let finalForcePercentage = (0.2 + (ball.lastKickCharge / 100) * 0.8) * Math.max(0.15, 1 - (travelDistance / 950));
+    qteData.maxTime = 0.5 + (finalForcePercentage * 15.0); qteData.timeLeft = qteData.maxTime;
+    qteData.clicksRequired = Math.floor(4 + (finalForcePercentage * 20)); qteData.targetGoal = (defendingTeam === 1) ? 'left' : 'right';
+    pickNewQTEKey(defendingTeam);
+}
+
+function pickNewQTEKey(defendingTeam) {
+    let pool = defendingTeam === 1 ? ['a', 'd', 'w', 'r', 'q'] : ['arrowleft', 'arrowright', 'arrowup', 'm', 'n'];
+    qteData.targetKey = pool[Math.floor(Math.random() * pool.length)];
+    if (qteData.targetKey.startsWith('arrow')) qteData.buttonLabel = qteData.targetKey === 'arrowleft' ? '←' : qteData.targetKey === 'arrowright' ? '→' : '↑';
+    else qteData.buttonLabel = qteData.targetKey.toUpperCase();
+}
+
+function updateQTE() {
+    qteData.timeLeft -= 1 / 60;
+    let pool = qteData.defendingPlayer === 1 ? ['a', 'd', 'w', 'r', 'q'] : ['arrowleft', 'arrowright', 'arrowup', 'm', 'n'];
+    let anyKeyPressed = false, isCorrectPress = false;
+
+    pool.forEach(key => { if (keys[key] && !previousKeys[key]) { anyKeyPressed = true; if (key === qteData.targetKey) isCorrectPress = true; } });
+    if (anyKeyPressed) {
+        if (isCorrectPress) {
+            let multiplier = (qteData.defendingPlayer === 1) ? p1.cloneCount : p2.cloneCount;
+            qteData.clicksCurrent += multiplier;
+        } else {
+            qteData.clicksCurrent = Math.max(0, qteData.clicksCurrent - 1);
+        }
+        pickNewQTEKey(qteData.defendingPlayer);
+    }
+    if (qteData.clicksCurrent >= qteData.clicksRequired) {
+        gameState = STATE_PLAYING; postQteItemTimer = 10 * 60;
+        if (qteData.targetGoal === 'left') { ball.x = goals.left.x + goals.left.w + 40; ball.vx = 12; }
+        else { ball.x = goals.right.x - 40; ball.vx = -12; }
+        ball.vy = -6; ball.lastKickCharge = 0;
+    }
+    if (qteData.timeLeft <= 0) {
+        gameState = STATE_GOAL; postQteItemTimer = 10 * 60;
+        
+        if (qteData.targetGoal === 'left') {
+            score.p2++;
+            p1.cloneCount = Math.max(1, Math.floor(p1.cloneCount / 2));
+        } else {
+            score.p1++;
+            p2.cloneCount = Math.max(1, Math.floor(p2.cloneCount / 2));
+        }
+
+        setTimeout(() => {
+            if (score.p1 >= WIN_SCORE || score.p2 >= WIN_SCORE) { gameState = STATE_GAMEOVER; bgMusic.pause(); }
+            else { resetPositions(); gameState = STATE_PLAYING; }
+        }, 1500);
+    }
+}
+
+function checkCircleCollision(c1, c2) { return Math.sqrt((c1.x - c2.x)**2 + (c1.y - c2.y)**2) < c1.radius + c2.radius; }
+
+function resetPositions() { p1.reset(); p2.reset(); ball.reset(); items = []; }
+
+function drawField() {
+    let skyGrad = ctx.createLinearGradient(0, 0, 0, 450);
+    skyGrad.addColorStop(0, "#1a1a24"); skyGrad.addColorStop(1, "#2d2d3d");
+    ctx.fillStyle = skyGrad; ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = "#1e1e26"; ctx.fillRect(0, 180, canvas.width, 270);
+    ctx.strokeStyle = "#252533"; ctx.lineWidth = 3;
+    for (let y = 210; y < 450; y += 30) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke(); }
+
+    for (let rowY = 195; rowY < 450; rowY += 30) {
+        for (let colX = 15; colX < canvas.width; colX += 20) {
+            if (rowY < 230 && colX > 380 && colX < 620) continue;
+            let seed = (rowY * 9 + colX * 17), colors = ["#ff4757", "#2ed573", "#1e90ff", "#ffa502", "#9b59b6"];
+            ctx.fillStyle = colors[seed % 5];
+            let bob = Math.sin((Date.now() * 0.005) + seed) * 4;
+            ctx.beginPath(); ctx.arc(colX, rowY + bob, 5, 0, Math.PI * 2); ctx.fill();
+        }
+    }
+
+    ctx.fillStyle = "#1b8a4c"; ctx.fillRect(0, 450, canvas.width, 50);
+    ctx.fillStyle = "#14703c";
+    for(let i=0; i<canvas.width; i+=100) { if((i/100)%2 === 0) ctx.fillRect(i, 450, 50, 50); }
+
+    ctx.strokeStyle = "rgba(255,255,255,0.2)"; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(canvas.width / 2, 200); ctx.lineTo(canvas.width / 2, 450); ctx.stroke();
+
+    ctx.lineWidth = 6; ctx.strokeStyle = "#ffffff";
+    ctx.strokeRect(goals.left.x - 5, goals.left.y, goals.left.w + 5, goals.left.h);
+    ctx.strokeRect(goals.right.x, goals.right.y, goals.right.w + 5, goals.right.h);
+
+    if (p1.activeTimer > 0 && p1.skill.id === 'electro') { ctx.fillStyle = "rgba(0, 210, 211, 0.4)"; ctx.fillRect(goals.left.x, goals.left.y, goals.left.w + 12, goals.left.h); }
+    if (p2.activeTimer > 0 && p2.skill.id === 'electro') { ctx.fillStyle = "rgba(0, 210, 211, 0.4)"; ctx.fillRect(goals.right.x - 12, goals.right.y, goals.right.w + 12, goals.right.h); }
+
+    ctx.fillStyle = "rgba(0, 0, 0, 0.6)"; ctx.fillRect(400, 20, 200, 50);
+    ctx.fillStyle = "#fff"; ctx.font = "bold 26px Arial"; ctx.textAlign = "center";
+    ctx.fillText(`${score.p1}  x  ${score.p2}`, 500, 55);
+}
+
+function drawRoguelikeMenu() {
+    ctx.fillStyle = "#0c0c0e"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#ffcc00"; ctx.font = "bold 28px sans-serif"; ctx.textAlign = "center"; ctx.fillText("CHOOSE YOUR DECK / SKILL", 500, 50);
+    ctx.fillStyle = "#888"; ctx.font = "14px sans-serif"; ctx.fillText("Escolha sua habilidade inicial de campeão", 500, 75);
+
+    ctx.textAlign = "left"; ctx.fillStyle = "#ff4757"; ctx.font = "bold 20px sans-serif"; ctx.fillText(`JOGADOR 1 ${menuData.p1Ready ? "✓ PRONTO" : ""}`, 100, 130);
+    for (let i = 0; i < 3; i++) {
+        let sk = menuData.p1Pool[i], x = 80 + i * 135, y = 160, isSel = (menuData.p1Sel === i);
+        ctx.fillStyle = isSel ? "#ff4757" : "#1e1e24"; ctx.fillRect(x - 4, y - 4, 128, 188);
+        ctx.fillStyle = "#2c2c35"; ctx.fillRect(x, y, 120, 180);
+        ctx.fillStyle = sk.color; ctx.fillRect(x + 10, y + 10, 100, 60);
+        ctx.fillStyle = "#fff"; ctx.font = "bold 11px sans-serif"; ctx.fillText(sk.name.substring(0, 18), x + 8, y + 90);
+        ctx.fillStyle = "#bbb"; ctx.font = "9px sans-serif"; wrapText(sk.desc, x + 8, y + 110, 105, 12);
+        ctx.fillStyle = "#ffcc00"; ctx.font = "bold 10px sans-serif"; ctx.fillText(`CD: ${sk.cd}s`, x + 8, y + 165);
+    }
+
+    ctx.textAlign = "left"; ctx.fillStyle = "#2ed573"; ctx.font = "bold 20px sans-serif"; ctx.fillText(`JOGADOR 2 ${menuData.p2Ready ? "✓ PRONTO" : ""}`, 580, 130);
+    for (let i = 0; i < 3; i++) {
+        let sk = menuData.p2Pool[i], x = 560 + i * 135, y = 160, isSel = (menuData.p2Sel === i);
+        ctx.fillStyle = isSel ? "#2ed573" : "#1e1e24"; ctx.fillRect(x - 4, y - 4, 128, 188);
+        ctx.fillStyle = "#2c2c35"; ctx.fillRect(x, y, 120, 180);
+        ctx.fillStyle = sk.color; ctx.fillRect(x + 10, y + 10, 100, 60);
+        ctx.fillStyle = "#fff"; ctx.font = "bold 11px sans-serif"; ctx.fillText(sk.name.substring(0, 18), x + 8, y + 90);
+        ctx.fillStyle = "#bbb"; ctx.font = "9px sans-serif"; wrapText(sk.desc, x + 8, y + 110, 105, 12);
+        ctx.fillStyle = "#ffcc00"; ctx.font = "bold 10px sans-serif"; ctx.fillText(`CD: ${sk.cd}s`, x + 8, y + 165);
+    }
+}
+
+function wrapText(text, x, y, maxWidth, lineHeight) {
+    let words = text.split(' '), line = '';
+    for(let n = 0; n < words.length; n++) {
+        let testLine = line + words[n] + ' ', metrics = ctx.measureText(testLine), testWidth = metrics.width;
+        if (testWidth > maxWidth && n > 0) { ctx.fillText(line, x, y); line = words[n] + ' '; y += lineHeight; }
+        else { line = testLine; }
+    }
+    ctx.fillText(line, x, y);
+}
+
+function drawItems() {
+    items.forEach(item => {
+        ctx.save(); let sizeOffset = Math.sin(item.pulse) * 3;
+        if (item.type === 'banana') {
+            ctx.fillStyle = "#fffa65"; ctx.beginPath(); ctx.arc(item.x, item.y, item.radius + sizeOffset, 0, Math.PI, false);
+            ctx.lineWidth = 4; ctx.strokeStyle = "#333"; ctx.stroke(); ctx.fill();
+        } else if (item.type === 'drink') {
+            ctx.fillStyle = "#ff4757"; ctx.fillRect(item.x - 10, item.y - 15, 20, 30);
+            ctx.fillStyle = "#fff"; ctx.font = "bold 12px sans-serif"; ctx.fillText("⚡", item.x - 5, item.y + 5);
+        } else if (item.type === 'boot') {
+            ctx.fillStyle = "#ffd700"; ctx.beginPath(); ctx.arc(item.x, item.y, item.radius + sizeOffset, 0, Math.PI*2); ctx.fill();
+        } else if (item.type === 'tnt') {
+            ctx.fillStyle = "#ff3838"; ctx.fillRect(item.x - 14, item.y - 14, 28, 28);
+            ctx.fillStyle = "#fff"; ctx.font = "bold 10px Arial"; ctx.fillText("TNT", item.x - 10, item.y + 4);
+        }
+        ctx.restore();
+    });
+}
+
+function drawQTEOverlay() {
+    ctx.fillStyle = "rgba(0, 0, 0, 0.6)"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    let centerX = canvas.width / 2, centerY = canvas.height / 2 - 20, radius = 70;
+    ctx.fillStyle = "#fff"; ctx.font = "bold 36px Impact"; ctx.textAlign = "center";
+    ctx.fillText("QTE - DEFENDA O GOL!", centerX, centerY - 110);
+    ctx.lineWidth = 14; ctx.strokeStyle = "#bdc3c7"; ctx.beginPath(); ctx.arc(centerX, centerY, radius, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = "#ff9f43"; ctx.beginPath(); ctx.arc(centerX, centerY, radius, -Math.PI / 2, (-Math.PI / 2) + (Math.PI * 2 * (qteData.clicksCurrent / qteData.clicksRequired))); ctx.stroke();
+    ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.roundRect(centerX - 35, centerY - 35, 70, 70, 10); ctx.fill();
+    ctx.fillStyle = "#2c3e50"; ctx.font = "bold 34px Arial"; ctx.fillText(qteData.buttonLabel, centerX, centerY + 12);
+    ctx.fillStyle = "#c0392b"; ctx.fillRect(centerX - 150, centerY + 100, 300, 12);
+    ctx.fillStyle = "#2ecc71"; ctx.fillRect(centerX - 150, centerY + 100, Math.max(0, (qteData.timeLeft / qteData.maxTime) * 300), 12);
+}
+
+function drawGoalOverlay() { ctx.fillStyle = "rgba(0,0,0,0.5)"; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.fillStyle = "#f1c40f"; ctx.font = "bold 70px Impact"; ctx.textAlign = "center"; ctx.fillText("GOOOOL!!", 500, 250); }
+function drawGameOver() { ctx.fillStyle = "rgba(0,0,0,0.9)"; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.fillStyle = "#ffcc00"; ctx.font = "bold 50px Arial"; ctx.textAlign = "center"; ctx.fillText(`${score.p1 >= WIN_SCORE ? "Jogador 1 (Vermelho)" : "Jogador 2 (Verde)"} VENCEU!`, 500, 220); }
+
+function gameLoop() {
+    if (gameState === STATE_SKILL_SELECT) {
+        drawRoguelikeMenu();
+    } else {
+        if (gameState === STATE_PLAYING) {
+            updateGoalSizes(); p1.update(); p2.update(); ball.update(); updateItems(); handleCollisions(); checkGoals();
+        } else if (gameState === STATE_QTE) {
+            updateQTE();
+        }
+        drawField(); p1.draw(); p2.draw(); ball.draw(); drawItems();
+        if (gameState === STATE_QTE) drawQTEOverlay();
+        else if (gameState === STATE_GOAL) drawGoalOverlay();
+        else if (gameState === STATE_GAMEOVER) drawGameOver();
+    }
+    for (let key in keys) previousKeys[key] = keys[key];
+    requestAnimationFrame(gameLoop);
+}
+gameLoop();
+</script>
+</body>
+</html>
